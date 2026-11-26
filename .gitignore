@@ -7,3 +7,8 @@
 *.txt
 *.gif
 *.pha
+.venv/
+build/
+*.egg-info/
+*.so
+__pycache__/
