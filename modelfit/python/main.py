@@ -106,7 +106,7 @@ class Fit:
             loglike = -0.5 * np.sum((self.y - models)**2 / self.yerr**2, axis=1)
             out[ok] = np.where(np.all(np.isfinite(models), axis=1), lp[ok] + loglike, -np.inf)
         return out
-    def run(self, theta0, nwalkers=32, nburn=1000, nsteps=10_000):
+    def run(self, theta0, nwalkers=32, nburn=1000, nsteps=30_000):
         self.theta0 = np.asarray(theta0, dtype=float)
         if not np.isfinite(self.log_prior(self.theta0)):
             raise ValueError("theta0 is outside the prior or violates constraint")
