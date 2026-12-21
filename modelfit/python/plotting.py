@@ -22,23 +22,21 @@ def save_corner(path, samples, labels):
         quantiles=[0.16, 0.5, 0.84],
         label_kwargs={'fontsize': 15, 'labelpad': 12},
     )
-    try:
-        with plt.rc_context({'text.usetex': True}):
-            fig = corner.corner(samples, **kwargs)
-    except Exception:  # no working LaTeX install
+    with plt.rc_context({'text.usetex': True}):
         fig = corner.corner(samples, **kwargs)
-
-    axes = np.array(fig.axes).reshape(len(labels), len(labels))
-    for i in range(len(labels)):
-        axes[i, i].set_title(_corner_title(samples[:, i]), fontsize=13)
-    for ax in fig.axes:
-        ax.tick_params(axis='both', labelsize=11, pad=3)
-        ax.xaxis.label.set_size(15)
-        ax.yaxis.label.set_size(15)
-        ax.xaxis.labelpad = 16
-        ax.yaxis.labelpad = 16
-    fig.savefig(path, dpi=160, bbox_inches='tight')
-    plt.close(fig)
+        try:
+            axes = np.array(fig.axes).reshape(len(labels), len(labels))
+            for i in range(len(labels)):
+                axes[i, i].set_title(_corner_title(samples[:, i]), fontsize=13)
+            for ax in fig.axes:
+                ax.tick_params(axis='both', labelsize=11, pad=3)
+                ax.xaxis.label.set_size(15)
+                ax.yaxis.label.set_size(15)
+                ax.xaxis.labelpad = 16
+                ax.yaxis.labelpad = 16
+            fig.savefig(path, dpi=160, bbox_inches='tight')
+        finally:
+            plt.close(fig)
 
 
 def _plot_data(ax, x, y, yerr, mask_fit):
@@ -56,7 +54,7 @@ def _plot_data(ax, x, y, yerr, mask_fit):
         if nonpos.any():
             ax.scatter(x[nonpos], np.full(nonpos.sum(), 0.025), marker='v', s=s,
                        color=color, alpha=alpha, transform=floor, clip_on=False,
-                       zorder=z + 2, label=f'{label} <= 0')
+                       zorder=z + 2, label=rf'{label} $\leq 0$')
 
 
 def _plot_residuals(ax, x, resid, mask_fit, color):
@@ -64,7 +62,8 @@ def _plot_residuals(ax, x, resid, mask_fit, color):
     for level in (3, -3):
         ax.axhline(level, color='gray', lw=0.8, ls='--', alpha=0.5)
 
-    ymax = max(7.0, min(30.0, 1.2 * np.percentile(np.abs(resid), 99)))
+    finite_abs = np.abs(resid[np.isfinite(resid)])
+    ymax = max(7.0, min(30.0, 1.2 * np.percentile(finite_abs, 99))) if finite_abs.size else 7.0
     for mask, point, size, line, alpha, s, z, label in (
         (~mask_fit, 'gray', 2, 0.3, 0.45, 18, 1.5, 'Excluded'),
         (mask_fit, 'black', 3, 0.3, 0.8, 22, 2, 'Fitted'),
@@ -81,7 +80,7 @@ def _plot_residuals(ax, x, resid, mask_fit, color):
 
     ax.set_ylim(-ymax, ymax)
     ax.set_xlabel('Days post-burst', fontsize=11)
-    ax.set_ylabel('Residuals (σ)', fontsize=10)
+    ax.set_ylabel(r'Residuals ($\sigma$)', fontsize=10)
     ax.legend(fontsize=7, loc='upper right')
     ax.grid(True, which='both', alpha=0.2, lw=0.5)
 
@@ -112,49 +111,52 @@ def save_lightcurve(path, t, y, yerr, mask_fit, model, theta_best, samples, chi2
     # Bin centers, except the bin straddling the trigger: its center can be negative,
     # so it's plotted at the middle of the part after the trigger.
     x = (np.maximum(t, 0) + t + cadence) / 2
-    # The model is binned, so a curve plotted at bin-center x uses a bin starting
-    # cadence/2 earlier.
+    # Invert x(t) for the model curve: for x >= cadence/2 the bin starts at
+    # x - cadence/2; for x < cadence/2 (straddling t=0) it starts at 2*x - cadence.
     x_model = np.geomspace(2e-4, X_MAX, 1500)
-    t_model = x_model - cadence / 2
+    t_model = np.where(x_model < cadence / 2, 2 * x_model - cadence, x_model - cadence / 2)
 
     y_jy, yerr_jy = y * to_jy, yerr * to_jy
-    fig, (ax, ax_res) = plt.subplots(2, 1, figsize=(8, 9), sharex=True,
-                                     gridspec_kw={'height_ratios': [3, 1], 'hspace': 0.0})
+    with plt.rc_context({'text.usetex': True}):
+        fig, (ax, ax_res) = plt.subplots(2, 1, figsize=(8, 9), sharex=True,
+                                         gridspec_kw={'height_ratios': [3, 1], 'hspace': 0.0})
+        try:
+            _plot_data(ax, x, y_jy, yerr_jy, mask_fit)
 
-    _plot_data(ax, x, y_jy, yerr_jy, mask_fit)
+            rng = np.random.default_rng(62)
+            for i in rng.choice(len(samples), min(200, len(samples)), replace=False):
+                ax.plot(x_model, _positive(model(t_model, samples[i]) * to_jy), '-',
+                        color=color, lw=0.3, alpha=0.035, zorder=4)
+            ax.plot(x_model, _positive(model(t_model, theta_best) * to_jy), '-', color=color,
+                    lw=2.4, zorder=7, label=rf'Best fit  $\chi^2_r={chi2_r:.2f}$')
+            for label, fn, linestyle, line_color in components:
+                ax.plot(x_model, _positive(fn(t_model) * to_jy), color=line_color, ls=linestyle,
+                        lw=1.6, zorder=6, label=label)
+            for time, label in vlines:
+                ax.axvline(time, color='dimgray', ls=':', lw=0.9, alpha=0.75,
+                           label=f'{label}={time:.4f} d')
 
-    rng = np.random.default_rng(62)
-    for i in rng.choice(len(samples), min(200, len(samples)), replace=False):
-        ax.plot(x_model, _positive(model(t_model, samples[i]) * to_jy), '-',
-                color=color, lw=0.3, alpha=0.035, zorder=4)
-    ax.plot(x_model, _positive(model(t_model, theta_best) * to_jy), '-', color=color,
-            lw=2.4, zorder=7, label=f'Best fit  chi2_r={chi2_r:.2f}')
-    for label, fn, linestyle, line_color in components:
-        ax.plot(x_model, _positive(fn(t_model) * to_jy), color=line_color, ls=linestyle,
-                lw=1.6, zorder=6, label=label)
-    for time, label in vlines:
-        ax.axvline(time, color='dimgray', ls=':', lw=0.9, alpha=0.75,
-                   label=f'{label}={time:.4f} d')
+            ax.set_xscale('log')
+            ax.set_yscale('log')
+            ax.set_xlim(X_MIN, X_MAX)
+            pos = y_jy > 0
+            if pos.any():
+                ax.set_ylim(yerr_jy[pos].min() * 0.3, y_jy[pos].max() * 3)
+            ax.grid(True, which='both', alpha=0.2, lw=0.5)
+            ax.tick_params(labelbottom=False)
+            ax.spines['bottom'].set_visible(False)
+            ax_res.spines['top'].set_visible(False)
+            ax.set_ylabel('Flux density (Jy)', fontsize=11)
+            ax.set_title(title, fontsize=10)
+            ax.legend(fontsize=6.5, loc='upper left')
 
-    ax.set_xscale('log')
-    ax.set_yscale('log')
-    ax.set_xlim(X_MIN, X_MAX)
-    pos = y_jy > 0
-    ax.set_ylim(yerr_jy[pos].min() * 0.3, y_jy[pos].max() * 3)
-    ax.grid(True, which='both', alpha=0.2, lw=0.5)
-    ax.tick_params(labelbottom=False)
-    ax.spines['bottom'].set_visible(False)
-    ax_res.spines['top'].set_visible(False)
-    ax.set_ylabel('Flux density (Jy)', fontsize=11)
-    ax.set_title(title, fontsize=10)
-    ax.legend(fontsize=6.5, loc='upper left')
+            _plot_residuals(ax_res, x, (y - model(t, theta_best)) / yerr, mask_fit, color)
+            _add_minutes_axis(ax)
 
-    _plot_residuals(ax_res, x, (y - model(t, theta_best)) / yerr, mask_fit, color)
-    _add_minutes_axis(ax)
-
-    fig.suptitle('GRB 260207A', fontsize=14, y=0.995)
-    fig.savefig(path, dpi=130, bbox_inches='tight')
-    plt.close(fig)
+            fig.suptitle('GRB 260207A', fontsize=14, y=0.995)
+            fig.savefig(path, dpi=130, bbox_inches='tight')
+        finally:
+            plt.close(fig)
 
 
 def _positive(values):

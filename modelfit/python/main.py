@@ -4,15 +4,12 @@ from astropy.time import Time
 import lcmodel
 from jitter import fit_jitter
 from plotting import save_corner, save_lightcurve
-import argparse 
-
-parser = argparse.ArgumentParser()
-parser.add_argument("--quick",action="store_true")
-args = parser.parse_args()
+import argparse
 
 CADENCE = 200.0/60.0/60.0/24.0
 TRIGGER = Time("2026-02-07 05:42:33.65").jd - 2457000
 FORWARDSTOP = 0.02 
+FULLSTOP = 1
 K = 0
 # cadence in 200 seconds, 99% efficiency, 80% retained after cosmic ray mitigation
 TOT_CTS_TO_JY = (1/(200*0.99*0.8))*(2416*10**(-8.176))
@@ -32,8 +29,17 @@ PRIOR_INJ = {
     'eta': (0,3-K),
 }
 
+PRIOR_INT = {
+    'tref': (0.0, 0.05),
+    'tb1': (0.012, 0.05),
+    'tb2': (0.035, 0.08),
+    'logFb1': (-3, 3),
+    'alpha1': (0, 10),
+    'alpha3': (-3, -0.5),
+}
+
 # Cosmetic only -- corner-plot display labels, keyed by the same names as
-# PRIOR_FS/PRIOR_INJ above but kept separate so plotting never touches fitting.
+# PRIOR_FS/PRIOR_INJ/PRIOR_INT above but kept separate so plotting never touches fitting.
 LATEX_LABELS = {
     'logF0': r'$\log_{10} F_0$',
     'logTb': r'$\log_{10} t_b$',
@@ -44,48 +50,65 @@ LATEX_LABELS = {
     'logtinj': r'$\log_{10} t_{\rm inj}$',
     'logdeltatinj': r'$\log_{10} \Delta t_{\rm inj}$',
     'eta': r'$\eta$',
+    'tref': r'$t_{\rm ref}$',
+    'tb1': r'$t_{b1}$',
+    'tb2': r'$t_{b2}$',
+    'logFb1': r'$\log_{10} F_{b1}$',
+    'alpha1': r'$\alpha_1$',
+    'alpha3': r'$\alpha_3$',
 }
 
 theta0_FS = np.array([np.log10(1e2), np.log10(0.01), 2.2])
 theta0_INJ = np.array([np.log10(1e3), np.log10(0.02), -1.5,
-                       np.log10(0.02),np.log10(0.01), 2])
+                       np.log10(0.02), np.log10(0.01), 0.5 * (3 - K)])
+theta0_INT = np.array([0.025, 0.035, 0.046, np.log10(40), 3.0, -2.0])
 
 def fs_model(t, theta):
     return lcmodel.forwardshock(t, K, *theta)
 
 class Fit:
-    def __init__(self, names, priors, model, t, y, yerr):
+    def __init__(self, names, priors, model, t, y, yerr, constraint=None):
         self.names = names
         self.priors = priors
+        self.constraint = constraint
         self.model = model
         self.t = t
         self.y = y 
         self.yerr = yerr
     def log_likelihood(self, theta):
-        params = theta
-        # model = sbpl(x + CADENCE/2.0, *params)
         model = self.model(self.t, theta)
-        sigma2 = self.yerr**2 
-        return -0.5 * np.sum( (self.y-model)**2 / sigma2 )
-    def log_prior(self,theta):
+        if not np.all(np.isfinite(model)):
+            return -np.inf
+        sigma2 = self.yerr**2
+        return -0.5 * np.sum((self.y - model)**2 / sigma2)
+    def log_prior(self, theta):
         for v, (low, hi) in zip(theta, self.priors.values()):
             if not (low <= v <= hi):
                 return -np.inf
-        return 0 
-    def log_probability(self,theta):
+        if self.constraint and not self.constraint(theta):
+            return -np.inf
+        return 0.0
+    def log_probability(self, theta):
         lp = self.log_prior(theta)
         if not np.isfinite(lp):
             return -np.inf
         return lp + self.log_likelihood(theta)
     def run(self, theta0, nwalkers=32, nburn=1000, nsteps=10_000):
-        self.theta0 = theta0
-        ndim = len(theta0)
-        pos = theta0 + 1e-3 * np.random.rand(nwalkers, ndim)
+        self.theta0 = np.asarray(theta0, dtype=float)
+        if not np.isfinite(self.log_prior(self.theta0)):
+            raise ValueError("theta0 is outside the prior or violates constraint")
+        ndim = len(self.theta0)
+        pos = np.empty((nwalkers, ndim), dtype=float)
         for i in range(nwalkers):
-            for j, (lo, hi) in enumerate(self.priors.values()):
-                pos[i,j] = np.clip(pos[i,j], lo+1e-4, hi - 1e-4)
+            for _ in range(1000):
+                cand = self.theta0 + 1e-3 * np.random.randn(ndim)
+                if np.isfinite(self.log_prior(cand)):
+                    pos[i] = cand
+                    break
+            else:
+                raise RuntimeError(f"Could not initialize walker {i} within prior/constraint")
         self.sampler = emcee.EnsembleSampler(nwalkers, ndim, self.log_probability)
-        state = self.sampler.run_mcmc(pos, nburn, progress = True)
+        state = self.sampler.run_mcmc(pos, nburn, progress=True)
         self.sampler.reset()
         self.sampler.run_mcmc(state, nsteps, progress=True)
         return 0
@@ -93,8 +116,12 @@ class Fit:
         flat_samples = self.sampler.get_chain(discard=discard, thin=thin, flat=True)
         return flat_samples
     def bestfit(self):
-        samples = self.samples()
-        return samples[np.argmax([self.log_probability(s) for s in samples])]
+        flat_chain = self.sampler.get_chain(flat=True)
+        flat_lp = self.sampler.get_log_prob(flat=True)
+        finite = np.isfinite(flat_lp)
+        if not np.any(finite):
+            raise RuntimeError("No finite log-probability samples in chain")
+        return flat_chain[finite][np.argmax(flat_lp[finite])]
     def summary(self):
         bfparams = self.bestfit()
         for i, name in enumerate(self.names):
@@ -111,6 +138,11 @@ def print_red_chi2(data, model, err, dof):
     return chi2_r
 
 if __name__=="__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--quick", action="store_true")
+    args = parser.parse_args()
+    steps = dict(nburn=500, nsteps=1000) if args.quick else {}
+
     data = np.loadtxt("lc_GRB260207A_cand41148_geo")
     tbins = data[:,0] - TRIGGER
     tends = tbins + CADENCE
@@ -133,7 +165,7 @@ if __name__=="__main__":
     ydata = -data[:,1][(tends >0) & (tbins < FORWARDSTOP)] - flux_offset
     yerr = np.sqrt(data[:,2][(tends > 0) & (tbins < FORWARDSTOP)]**2 + jitter**2)
     fsfitter = Fit(list(PRIOR_FS.keys()), PRIOR_FS, fs_model, subtbins, ydata, yerr)
-    fsfitter.run(theta0_FS)
+    fsfitter.run(theta0_FS, **steps)
     flat_samples = fsfitter.samples()
     bestfit = fsfitter.bestfit()
     
@@ -150,14 +182,11 @@ if __name__=="__main__":
     def inj_model(t, theta):
         logF0, logtb, p = bestfwd
         return lcmodel.injection(t, K, logF0, logtb, p,  *theta)
-    subtbins = tbins[(tends > 0) & (tbins < 1)]
-    ydata = -data[:,1][(tends >0) & (tbins < 1)] - flux_offset
-    yerr = np.sqrt(data[:,2][(tends > 0) & (tbins < 1)]**2 + jitter**2)
+    subtbins = tbins[(tends > 0) & (tbins < FULLSTOP)]
+    ydata = -data[:,1][(tends >0) & (tbins < FULLSTOP)] - flux_offset
+    yerr = np.sqrt(data[:,2][(tends > 0) & (tbins < FULLSTOP)]**2 + jitter**2)
     injfitter = Fit(list(PRIOR_INJ.keys()), PRIOR_INJ, inj_model, subtbins, ydata, yerr)
-    if args.quick:
-        injfitter.run(theta0_INJ,nburn=500, nsteps=1000)
-    else:
-        injfitter.run(theta0_INJ)
+    injfitter.run(theta0_INJ, **steps)
     flat_samples = injfitter.samples()
     bestfit = injfitter.bestfit()
     
@@ -173,8 +202,36 @@ if __name__=="__main__":
     tinj = 10**bestfit[injfitter.names.index('logtinj')]
 
     save_corner("injcorner.png", flat_samples, [LATEX_LABELS[n] for n in injfitter.names])
-    save_lightcurve("injlightcurve.png", t_post, y_post, yerr_post, t_post < 1,
+    save_lightcurve("injlightcurve.png", t_post, y_post, yerr_post, t_post < FULLSTOP,
                     inj_model, bestfit, flat_samples, chi2_r,
                     title='Forward shock with energy injection and reverse shock', color='navy',
                     cadence=CADENCE, to_jy=TOT_CTS_TO_JY,
                     components=components, vlines=[(tinj, r'$t_{\rm inj}$')])
+
+    # forward shock plus internal flare, fit to the same data as the injection model
+    def int_model(t, theta):
+        return lcmodel.internal(t, K, *bestfwd, *theta)
+    def int_times_ordered(theta):
+        tref, tb1, tb2 = theta[:3]
+        return 10**bestfwd[1] < tb1 and tref < tb1 < tb2
+    intfitter = Fit(list(PRIOR_INT.keys()), PRIOR_INT, int_model, subtbins, ydata, yerr,
+                    constraint=int_times_ordered)
+    intfitter.run(theta0_INT, **steps)
+    flat_samples = intfitter.samples()
+    bestfit = intfitter.bestfit()
+
+    chi2_r = print_red_chi2(ydata, int_model(subtbins, bestfit), yerr, len(ydata)-len(bestfit))
+
+    components = [
+        ('Forward shock', lambda t: fs_model(t, bestfwd), '--', 'dimgray'),
+        ('Internal flare', lambda t: lcmodel.internal(t, K, OFF, *bestfwd[1:], *bestfit), ':', 'crimson'),
+    ]
+    tref, tb2 = bestfit[0], bestfit[2]
+
+    save_corner("intcorner.png", flat_samples, [LATEX_LABELS[n] for n in intfitter.names])
+    save_lightcurve("intlightcurve.png", t_post, y_post, yerr_post, t_post < FULLSTOP,
+                    int_model, bestfit, flat_samples, chi2_r,
+                    title='Forward shock with internal flare', color='navy',
+                    cadence=CADENCE, to_jy=TOT_CTS_TO_JY,
+                    components=components,
+                    vlines=[(tref, r'$t_{\rm ref}$'), (tb2, r'$t_{b2}$')])

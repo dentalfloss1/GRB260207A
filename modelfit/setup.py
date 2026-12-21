@@ -5,6 +5,7 @@ ext = Pybind11Extension(
     "lcmodel",
     ["src/forwardshock.cpp",
      "src/injection.cpp",
+     "src/internal.cpp",
      "src/module.cpp"],
     cxx_std=17,
     extra_compile_args=["-O3", "-march=native"],
