@@ -2,6 +2,7 @@
 #include <pybind11/numpy.h>
 #include <cmath>
 #include <stdexcept>
+#include "tessbin.hpp"
 
 
 namespace py = pybind11;
@@ -14,9 +15,6 @@ namespace {
   constexpr double LN2   = 0.6931471805599453;
   constexpr double S     = 0.02;
   constexpr double INV_S = 1.0 / S;
-  constexpr double SUB_DT = 2.0 / 86400.0;                        // 2 s in days
-  constexpr int N_BLOCK = 10;
-  constexpr int BLOCK_LEN = 10;
 
   struct fwd {
     double lnF0, lntb, a1, c;
@@ -91,24 +89,23 @@ namespace {
     fwd f1(logF0, logtb, k, p);
     rev f2(logF0rev, logdeltatbrev, k, p, a1);
     inj f3(tinj, tend, k, eta, p);
-    for (py::ssize_t i=0; i<n; ++i){
-      const double t_start = tin(i);
-      double total = 0.0;
-      // Replicates TESS's cosmic ray mitigation
-      for (int b=0; b<N_BLOCK; ++b){
-        double sum = 0.0, lo = INFINITY, hi = -INFINITY;
-        for (int s=0; s<BLOCK_LEN; ++s){
-          const double ts = t_start + (b*BLOCK_LEN + s + 0.5)*SUB_DT;
-          const double fl = f1(ts)*f3(ts) + f2(ts - tinj);
-          sum += fl;
-          lo = std::fmin(lo, fl);
-          hi = std::fmax(hi, fl);
-        }
-        total += sum - lo - hi;
-      }
-      o(i) = total;
-    }
+    const auto flux = [&](double ts){ return f1(ts)*f3(ts) + f2(ts - tinj); };
+    for (py::ssize_t i=0; i<n; ++i) o(i) = tess_bin(tin(i), flux);
     return out;
+  }
+
+  py::array_t<double> injection_batch(darray t, double k, double logF0, double logtb, double p,
+                                      darray thetas){
+    if (k < 0.0 || k > 2.0) {
+      throw std::invalid_argument("Medium profile index k must be between 0 and 2");
+    }
+    const fwd f1(logF0, logtb, k, p);
+    return tess_batch(t, thetas, 6, [&](const double *x){
+      const double tinj = std::pow(10.0, x[3]);
+      const double tend = tinj + std::pow(10.0, x[4]);
+      return [f1, f2 = rev(x[0], x[1], k, p, x[2]), f3 = inj(tinj, tend, k, x[5], p), tinj]
+             (double ts){ return f1(ts)*f3(ts) + f2(ts - tinj); };
+    });
   }
 }
 
@@ -118,5 +115,6 @@ void register_injection(py::module_ &m){
         "logtinj"_a, "logdeltatinj"_a,
         "eta"_a,
         "Compute model flux at times t");
+  m.def("injection_batch", &injection_batch, "t"_a, "k"_a, "logF0"_a, "logtb"_a, "p"_a, "thetas"_a,
+        "injection() for each row of thetas, threaded");
 }
-

@@ -2,6 +2,7 @@
 #include <pybind11/numpy.h>
 #include <cmath>
 #include <stdexcept>
+#include "tessbin.hpp"
 
 
 namespace py = pybind11;
@@ -14,9 +15,6 @@ namespace {
   constexpr double LN2   = 0.6931471805599453;
   constexpr double S     = 0.02;
   constexpr double INV_S = 1.0 / S;
-  constexpr double SUB_DT = 2.0 / 86400.0;                        // 2 s in days
-  constexpr int N_BLOCK = 10;
-  constexpr int BLOCK_LEN = 10;
 
   // Flare plateau slope and the widths of its two breaks
   constexpr double ALPHA2 = 0.0;
@@ -87,28 +85,29 @@ py::array_t<double> internal_model(darray t, double k, double logF0, double logt
   auto o = out.mutable_unchecked<1>();
   fwd f1(logF0, logtb, k, p);
   flare f2(logFb1, tref, tb1, tb2, alpha1, alpha3);
-  for (py::ssize_t i=0; i<n; ++i){
-    const double t_start = tin(i);
-    double total = 0.0;
-    // Replicates TESS's cosmic ray mitigation
-    for (int b=0; b<N_BLOCK; ++b){
-      double sum = 0.0, lo = INFINITY, hi = -INFINITY;
-      for (int s=0; s<BLOCK_LEN; ++s){
-        const double ts = t_start + (b*BLOCK_LEN + s + 0.5)*SUB_DT;
-        const double fl = f1(ts) + f2(ts);
-        sum += fl;
-        lo = std::fmin(lo, fl);
-        hi = std::fmax(hi, fl);
-      }
-      total += sum - lo - hi;
-    }
-    o(i) = total;
-  }
+  const auto flux = [&](double ts){ return f1(ts) + f2(ts); };
+  for (py::ssize_t i=0; i<n; ++i) o(i) = tess_bin(tin(i), flux);
   return out;
+}
+
+py::array_t<double> internal_batch(darray t, double k, double logF0, double logtb, double p,
+                                   darray thetas){
+  if (k < 0.0 || k > 2.0) {
+    throw std::invalid_argument("Medium profile index k must be between 0 and 2");
+  }
+  const fwd f1(logF0, logtb, k, p);
+  return tess_batch(t, thetas, 6, [&](const double *x){
+    if (!(x[0] < x[1] && x[1] < x[2])) {
+      throw std::invalid_argument("Require tref < tb1 < tb2");
+    }
+    return [f1, f2 = flare(x[3], x[0], x[1], x[2], x[4], x[5])](double ts){ return f1(ts) + f2(ts); };
+  });
 }
 
 void register_internal(py::module_ &m){
   m.def("internal", &internal_model, "t"_a, "k"_a, "logF0"_a, "logtb"_a, "p"_a,
         "tref"_a, "tb1"_a, "tb2"_a, "logFb1"_a, "alpha1"_a, "alpha3"_a,
         "Compute model flux at times t");
+  m.def("internal_batch", &internal_batch, "t"_a, "k"_a, "logF0"_a, "logtb"_a, "p"_a, "thetas"_a,
+        "internal() for each row of thetas, threaded");
 }

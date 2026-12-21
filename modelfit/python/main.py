@@ -66,12 +66,16 @@ theta0_INT = np.array([0.025, 0.035, 0.046, np.log10(40), 3.0, -2.0])
 def fs_model(t, theta):
     return lcmodel.forwardshock(t, K, *theta)
 
+def fs_batch(t, thetas):
+    return lcmodel.forwardshock_batch(t, K, thetas)
+
 class Fit:
-    def __init__(self, names, priors, model, t, y, yerr, constraint=None):
+    def __init__(self, names, priors, model, batch_model, t, y, yerr, constraint=None):
         self.names = names
         self.priors = priors
         self.constraint = constraint
         self.model = model
+        self.batch_model = batch_model  # model for a 2-D array of thetas, threaded in C++
         self.t = t
         self.y = y 
         self.yerr = yerr
@@ -93,6 +97,15 @@ class Fit:
         if not np.isfinite(lp):
             return -np.inf
         return lp + self.log_likelihood(theta)
+    def log_probability_batch(self, thetas):
+        lp = np.array([self.log_prior(theta) for theta in thetas])
+        ok = np.isfinite(lp)
+        out = np.full(len(thetas), -np.inf)
+        if np.any(ok):
+            models = self.batch_model(self.t, thetas[ok])
+            loglike = -0.5 * np.sum((self.y - models)**2 / self.yerr**2, axis=1)
+            out[ok] = np.where(np.all(np.isfinite(models), axis=1), lp[ok] + loglike, -np.inf)
+        return out
     def run(self, theta0, nwalkers=32, nburn=1000, nsteps=10_000):
         self.theta0 = np.asarray(theta0, dtype=float)
         if not np.isfinite(self.log_prior(self.theta0)):
@@ -107,7 +120,8 @@ class Fit:
                     break
             else:
                 raise RuntimeError(f"Could not initialize walker {i} within prior/constraint")
-        self.sampler = emcee.EnsembleSampler(nwalkers, ndim, self.log_probability)
+        self.sampler = emcee.EnsembleSampler(nwalkers, ndim, self.log_probability_batch,
+                                             vectorize=True)
         state = self.sampler.run_mcmc(pos, nburn, progress=True)
         self.sampler.reset()
         self.sampler.run_mcmc(state, nsteps, progress=True)
@@ -140,7 +154,10 @@ def print_red_chi2(data, model, err, dof):
 if __name__=="__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--seed", type=int, help="make the run reproducible")
     args = parser.parse_args()
+    if args.seed is not None:
+        np.random.seed(args.seed)  # emcee takes its random state from numpy's
     steps = dict(nburn=500, nsteps=1000) if args.quick else {}
 
     data = np.loadtxt("lc_GRB260207A_cand41148_geo")
@@ -164,7 +181,7 @@ if __name__=="__main__":
     subtbins = tbins[(tends > 0) & (tbins < FORWARDSTOP)]
     ydata = -data[:,1][(tends >0) & (tbins < FORWARDSTOP)] - flux_offset
     yerr = np.sqrt(data[:,2][(tends > 0) & (tbins < FORWARDSTOP)]**2 + jitter**2)
-    fsfitter = Fit(list(PRIOR_FS.keys()), PRIOR_FS, fs_model, subtbins, ydata, yerr)
+    fsfitter = Fit(list(PRIOR_FS.keys()), PRIOR_FS, fs_model, fs_batch, subtbins, ydata, yerr)
     fsfitter.run(theta0_FS, **steps)
     flat_samples = fsfitter.samples()
     bestfit = fsfitter.bestfit()
@@ -182,10 +199,12 @@ if __name__=="__main__":
     def inj_model(t, theta):
         logF0, logtb, p = bestfwd
         return lcmodel.injection(t, K, logF0, logtb, p,  *theta)
+    def inj_batch(t, thetas):
+        return lcmodel.injection_batch(t, K, *bestfwd, thetas)
     subtbins = tbins[(tends > 0) & (tbins < FULLSTOP)]
     ydata = -data[:,1][(tends >0) & (tbins < FULLSTOP)] - flux_offset
     yerr = np.sqrt(data[:,2][(tends > 0) & (tbins < FULLSTOP)]**2 + jitter**2)
-    injfitter = Fit(list(PRIOR_INJ.keys()), PRIOR_INJ, inj_model, subtbins, ydata, yerr)
+    injfitter = Fit(list(PRIOR_INJ.keys()), PRIOR_INJ, inj_model, inj_batch, subtbins, ydata, yerr)
     injfitter.run(theta0_INJ, **steps)
     flat_samples = injfitter.samples()
     bestfit = injfitter.bestfit()
@@ -211,10 +230,12 @@ if __name__=="__main__":
     # forward shock plus internal flare, fit to the same data as the injection model
     def int_model(t, theta):
         return lcmodel.internal(t, K, *bestfwd, *theta)
+    def int_batch(t, thetas):
+        return lcmodel.internal_batch(t, K, *bestfwd, thetas)
     def int_times_ordered(theta):
         tref, tb1, tb2 = theta[:3]
         return 10**bestfwd[1] < tb1 and tref < tb1 < tb2
-    intfitter = Fit(list(PRIOR_INT.keys()), PRIOR_INT, int_model, subtbins, ydata, yerr,
+    intfitter = Fit(list(PRIOR_INT.keys()), PRIOR_INT, int_model, int_batch, subtbins, ydata, yerr,
                     constraint=int_times_ordered)
     intfitter.run(theta0_INT, **steps)
     flat_samples = intfitter.samples()

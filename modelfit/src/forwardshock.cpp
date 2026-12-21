@@ -2,6 +2,7 @@
 #include <pybind11/numpy.h>
 #include <cmath>
 #include <stdexcept>
+#include "tessbin.hpp"
 
 
 namespace py = pybind11;
@@ -14,9 +15,6 @@ namespace {
   constexpr double LN2   = 0.6931471805599453;
   constexpr double S     = 0.02;
   constexpr double INV_S = 1.0 / S;
-  constexpr double SUB_DT = 2.0 / 86400.0;                        // 2 s in days
-  constexpr int N_BLOCK = 10;
-  constexpr int BLOCK_LEN = 10;
 
   struct SBPL {
     double lnF0, lntb, a1, c;
@@ -54,30 +52,21 @@ namespace {
 
     SBPL f(logF0, logtb, k, p);
 
-    for (py::ssize_t i=0; i<n; ++i){
-      const double t_start = tin(i);
-      double total = 0.0;
-      // Replicates TESS's cosmic ray mitigation
-      for (int b=0; b<N_BLOCK; ++b){
-        double sum = 0.0, lo = INFINITY, hi = -INFINITY;
-        for (int s=0; s<BLOCK_LEN; ++s){
-          const double ts = t_start + (b*BLOCK_LEN + s + 0.5)*SUB_DT;
-          const double fl = f(ts);
-          sum += fl;
-          lo = std::fmin(lo, fl);
-          hi = std::fmax(hi, fl);
-        }
-        total += sum - lo - hi;
-      }
-      o(i) = total;
-    }
+    for (py::ssize_t i=0; i<n; ++i) o(i) = tess_bin(tin(i), f);
     return out;
+  }
+
+  py::array_t<double> forwardshock_batch(darray t, double k, darray thetas){
+    if (k < 0.0 || k > 2.0) {
+      throw std::invalid_argument("Medium profile index k must be between 0 and 2");
+    }
+    return tess_batch(t, thetas, 3, [&](const double *x){ return SBPL(x[0], x[1], k, x[2]); });
   }
 }
 
 void register_forwardshock(py::module_ &m){
   m.def("forwardshock", &forwardshock_model, "t"_a, "k"_a, "logF0"_a, "logtb"_a, "p"_a,
         "Compute model flux at times t");
+  m.def("forwardshock_batch", &forwardshock_batch, "t"_a, "k"_a, "thetas"_a,
+        "forwardshock() for each row of thetas, threaded");
 }
-
-    
