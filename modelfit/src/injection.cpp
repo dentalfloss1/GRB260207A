@@ -107,6 +107,19 @@ namespace {
              (double ts){ return f1(ts)*f3(ts) + f2(ts - tinj); };
     });
   }
+  py::array_t<double> injection_joint_batch(darray t, double k, darray thetas){
+    if (k < 0.0 || k > 2.0) {
+      throw std::invalid_argument("Medium profile index k must be between 0 and 2");
+    }
+    return tess_batch(t, thetas, 9, [&](const double *x){
+      const double tinj = std::pow(10.0, x[6]);
+      const double tend = tinj + std::pow(10.0, x[7]);
+      return [f1 = fwd(x[0], x[1], k, x[2]),
+              f2 = rev(x[3], x[4], k, x[2], x[5]),
+              f3 = inj(tinj, tend, k, x[8], x[2]), tinj]
+             (double ts){ return f1(ts)*f3(ts) + f2(ts - tinj); };
+    });
+  }
 }
 
 void register_injection(py::module_ &m){
@@ -117,4 +130,6 @@ void register_injection(py::module_ &m){
         "Compute model flux at times t");
   m.def("injection_batch", &injection_batch, "t"_a, "k"_a, "logF0"_a, "logtb"_a, "p"_a, "thetas"_a,
         "injection() for each row of thetas, threaded");
+  m.def("injection_joint_batch", &injection_joint_batch, "t"_a, "k"_a, "thetas"_a,
+        "joint 9-param injection() for each row of thetas, threaded");
 }

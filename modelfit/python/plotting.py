@@ -5,7 +5,8 @@ import numpy as np
 from matplotlib.transforms import blended_transform_factory
 
 X_MIN, X_MAX = 1e-4, 13
-MINUTE_TICKS = [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 17000]
+MINUTE_TICKS = [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]
+VLINE_STYLES = [(':', 'dimgray'), ('-.', 'slategray'), ('--', 'gray')]
 
 def _corner_title(values):
     q16, q50, q84 = np.percentile(values, [16, 50, 84])
@@ -81,7 +82,7 @@ def _plot_residuals(ax, x, resid, mask_fit, color):
     ax.set_ylim(-ymax, ymax)
     ax.set_xlabel('Days post-burst', fontsize=11)
     ax.set_ylabel(r'Residuals ($\sigma$)', fontsize=10)
-    ax.legend(fontsize=7, loc='upper right')
+    ax.legend(fontsize=7.5, loc='lower left', framealpha=0.85)
     ax.grid(True, which='both', alpha=0.2, lw=0.5)
 
 
@@ -91,17 +92,18 @@ def _add_minutes_axis(ax):
     top.set_xticks([m / 1440 for m in MINUTE_TICKS])
     top.set_xticklabels([str(m) for m in MINUTE_TICKS], fontsize=8)
     top.set_xlim(ax.get_xlim())  # set_xticks can expand the limits
-    top.set_xlabel('Minutes post-burst', fontsize=10)
+    top.set_xlabel('Minutes post-burst', fontsize=10, labelpad=6)
 
 
 def save_lightcurve(path, t, y, yerr, mask_fit, model, theta_best, samples, chi2_r, *,
-                    title, color, cadence, to_jy, components=(), vlines=()):
+                    title, color, cadence, to_jy, master=None, components=(), vlines=()):
     """Save the light curve and residual panels.
 
     t, y and yerr are the post-trigger data, with t the bin start in days and y in
     the model's counts. mask_fit marks the bins used in the fit. model(t, theta)
     returns binned counts for bins starting at t.
 
+    master is an optional (t_days, flux_jy, err_jy) overlay point (not fitted).
     components is a list of (label, fn(t), linestyle, color) and vlines a list of
     (time, label).
     """
@@ -122,6 +124,12 @@ def save_lightcurve(path, t, y, yerr, mask_fit, model, theta_best, samples, chi2
                                          gridspec_kw={'height_ratios': [3, 1], 'hspace': 0.0})
         try:
             _plot_data(ax, x, y_jy, yerr_jy, mask_fit)
+            if master is not None:
+                t_m, f_m, ef_m = master
+                ax.errorbar(t_m, f_m, yerr=ef_m, fmt='D', color='mediumseagreen',
+                            markersize=7, elinewidth=1.4, capsize=3.5,
+                            markeredgecolor='k', markeredgewidth=0.6, zorder=8,
+                            label=f'MASTER T+{t_m*1440:.1f} min')
 
             rng = np.random.default_rng(62)
             for i in rng.choice(len(samples), min(200, len(samples)), replace=False):
@@ -132,8 +140,9 @@ def save_lightcurve(path, t, y, yerr, mask_fit, model, theta_best, samples, chi2
             for label, fn, linestyle, line_color in components:
                 ax.plot(x_model, _positive(fn(t_model) * to_jy), color=line_color, ls=linestyle,
                         lw=1.6, zorder=6, label=label)
-            for time, label in vlines:
-                ax.axvline(time, color='dimgray', ls=':', lw=0.9, alpha=0.75,
+            for idx, (time, label) in enumerate(vlines):
+                ls, vc = VLINE_STYLES[idx % len(VLINE_STYLES)]
+                ax.axvline(time, color=vc, ls=ls, lw=0.9, alpha=0.8,
                            label=f'{label}={time:.4f} d')
 
             ax.set_xscale('log')
@@ -141,14 +150,17 @@ def save_lightcurve(path, t, y, yerr, mask_fit, model, theta_best, samples, chi2
             ax.set_xlim(X_MIN, X_MAX)
             pos = y_jy > 0
             if pos.any():
-                ax.set_ylim(yerr_jy[pos].min() * 0.3, y_jy[pos].max() * 3)
+                y_hi = y_jy[pos].max()
+                if master is not None:
+                    y_hi = max(y_hi, master[1] + master[2])
+                ax.set_ylim(yerr_jy[pos].min() * 0.3, y_hi * 3)
             ax.grid(True, which='both', alpha=0.2, lw=0.5)
             ax.tick_params(labelbottom=False)
             ax.spines['bottom'].set_visible(False)
             ax_res.spines['top'].set_visible(False)
             ax.set_ylabel('Flux density (Jy)', fontsize=11)
-            ax.set_title(title, fontsize=10)
-            ax.legend(fontsize=6.5, loc='upper left')
+            ax.set_title(title, fontsize=11, pad=36)
+            ax.legend(fontsize=7.5, loc='upper left', ncol=2, framealpha=0.85)
 
             _plot_residuals(ax_res, x, (y - model(t, theta_best)) / yerr, mask_fit, color)
             _add_minutes_axis(ax)

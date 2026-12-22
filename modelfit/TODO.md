@@ -7,5 +7,5 @@
 - [x] Fix the reverse shock to physically justified values (maybe).
 - [x] Make final checks on unconstrained parameters (e.g. reverse shock rise/decay).
 - [ ] Refactor plotting code (Claude wrote it in an unreadable way).
-- [ ] Re-add MASTER data point.
+- [x] Re-add MASTER data point.
 

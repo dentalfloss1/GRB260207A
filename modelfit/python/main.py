@@ -14,6 +14,13 @@ K = 0
 # cadence in 200 seconds, 99% efficiency, 80% retained after cosmic ray mitigation
 TOT_CTS_TO_JY = (1/(200*0.99*0.8))*(2416*10**(-8.176))
 
+# MASTER early optical point (plot overlay only, not fitted)
+MASTER_OBS = Time("2026-02-07 05:46:04.3")
+T_MASTER = MASTER_OBS.jd - 2457000 - TRIGGER
+F_MASTER = 3276.0 * 10**(-0.4 * 17.3)
+EF_MASTER = F_MASTER * 0.30
+MASTER = (T_MASTER, F_MASTER, EF_MASTER)
+
 PRIOR_FS = {
     'logF0':   (1.0, 5.0),
     'logTb':   (-2.523, -1.699),  # 3–30 min, matching the original P1 range
@@ -158,7 +165,9 @@ if __name__=="__main__":
     args = parser.parse_args()
     if args.seed is not None:
         np.random.seed(args.seed)  # emcee takes its random state from numpy's
-    steps = dict(nburn=500, nsteps=1000) if args.quick else {}
+    steps_fs = dict(nburn=500, nsteps=1000) if args.quick else {}
+    steps_joint = (dict(nwalkers=48, nburn=500, nsteps=1000) if args.quick
+                   else dict(nwalkers=48, nburn=3000, nsteps=60_000))
 
     data = np.loadtxt("lc_GRB260207A_cand41148_geo")
     tbins = data[:,0] - TRIGGER
@@ -182,7 +191,7 @@ if __name__=="__main__":
     ydata = -data[:,1][(tends >0) & (tbins < FORWARDSTOP)] - flux_offset
     yerr = np.sqrt(data[:,2][(tends > 0) & (tbins < FORWARDSTOP)]**2 + jitter**2)
     fsfitter = Fit(list(PRIOR_FS.keys()), PRIOR_FS, fs_model, fs_batch, subtbins, ydata, yerr)
-    fsfitter.run(theta0_FS, **steps)
+    fsfitter.run(theta0_FS, **steps_fs)
     flat_samples = fsfitter.samples()
     bestfit = fsfitter.bestfit()
     
@@ -192,20 +201,24 @@ if __name__=="__main__":
     save_lightcurve("FSlightcurve.png", t_post, y_post, yerr_post, t_post < FORWARDSTOP,
                     fs_model, bestfit, flat_samples, chi2_r,
                     title='Forward shock only', color='royalblue',
-                    cadence=CADENCE, to_jy=TOT_CTS_TO_JY)
+                    cadence=CADENCE, to_jy=TOT_CTS_TO_JY, master=MASTER)
 
-    # full evolution
+    # full evolution: joint forward shock + energy injection + reverse shock (9 parameters)
     bestfwd = bestfit
+    prior_inj_joint = {**PRIOR_FS, **PRIOR_INJ}
     def inj_model(t, theta):
-        logF0, logtb, p = bestfwd
-        return lcmodel.injection(t, K, logF0, logtb, p,  *theta)
+        return lcmodel.injection(t, K, *theta)
     def inj_batch(t, thetas):
-        return lcmodel.injection_batch(t, K, *bestfwd, thetas)
+        return lcmodel.injection_joint_batch(t, K, thetas)
+    def inj_times_ordered(theta):
+        # Injection starts after the forward-shock deceleration peak: logTb < logtinj
+        return theta[1] < theta[6]
     subtbins = tbins[(tends > 0) & (tbins < FULLSTOP)]
     ydata = -data[:,1][(tends >0) & (tbins < FULLSTOP)] - flux_offset
     yerr = np.sqrt(data[:,2][(tends > 0) & (tbins < FULLSTOP)]**2 + jitter**2)
-    injfitter = Fit(list(PRIOR_INJ.keys()), PRIOR_INJ, inj_model, inj_batch, subtbins, ydata, yerr)
-    injfitter.run(theta0_INJ, **steps)
+    injfitter = Fit(list(prior_inj_joint.keys()), prior_inj_joint, inj_model, inj_batch,
+                    subtbins, ydata, yerr, constraint=inj_times_ordered)
+    injfitter.run(np.concatenate([bestfwd, theta0_INJ]), **steps_joint)
     flat_samples = injfitter.samples()
     bestfit = injfitter.bestfit()
     
@@ -214,9 +227,9 @@ if __name__=="__main__":
     # A log flux of -50 switches a component off
     OFF = -50.0
     components = [
-        ('Unrefreshed FS', lambda t: fs_model(t, bestfwd), '--', 'dimgray'),
-        ('Refreshed FS', lambda t: inj_model(t, [OFF, *bestfit[1:]]), '--', 'darkorange'),
-        ('Reverse shock', lambda t: lcmodel.injection(t, K, OFF, *bestfwd[1:], *bestfit), ':', 'crimson'),
+        ('Unrefreshed FS', lambda t: fs_model(t, bestfit[:3]), '--', 'dimgray'),
+        ('Refreshed FS', lambda t: lcmodel.injection(t, K, *bestfit[:3], OFF, *bestfit[4:]), '--', 'darkorange'),
+        ('Reverse shock', lambda t: lcmodel.injection(t, K, OFF, *bestfit[1:]), ':', 'crimson'),
     ]
     tinj = 10**bestfit[injfitter.names.index('logtinj')]
 
@@ -224,35 +237,37 @@ if __name__=="__main__":
     save_lightcurve("injlightcurve.png", t_post, y_post, yerr_post, t_post < FULLSTOP,
                     inj_model, bestfit, flat_samples, chi2_r,
                     title='Forward shock with energy injection and reverse shock', color='navy',
-                    cadence=CADENCE, to_jy=TOT_CTS_TO_JY,
+                    cadence=CADENCE, to_jy=TOT_CTS_TO_JY, master=MASTER,
                     components=components, vlines=[(tinj, r'$t_{\rm inj}$')])
 
-    # forward shock plus internal flare, fit to the same data as the injection model
+    # joint forward shock + internal flare (9 parameters), fit to the same data
+    prior_int_joint = {**PRIOR_FS, **PRIOR_INT}
     def int_model(t, theta):
-        return lcmodel.internal(t, K, *bestfwd, *theta)
+        return lcmodel.internal(t, K, *theta)
     def int_batch(t, thetas):
-        return lcmodel.internal_batch(t, K, *bestfwd, thetas)
+        return lcmodel.internal_joint_batch(t, K, thetas)
     def int_times_ordered(theta):
-        tref, tb1, tb2 = theta[:3]
-        return 10**bestfwd[1] < tb1 and tref < tb1 < tb2
-    intfitter = Fit(list(PRIOR_INT.keys()), PRIOR_INT, int_model, int_batch, subtbins, ydata, yerr,
-                    constraint=int_times_ordered)
-    intfitter.run(theta0_INT, **steps)
+        logtb = theta[1]
+        tref, tb1, tb2 = theta[3], theta[4], theta[5]
+        return 10**logtb < tb1 and tref < tb1 < tb2
+    intfitter = Fit(list(prior_int_joint.keys()), prior_int_joint, int_model, int_batch,
+                    subtbins, ydata, yerr, constraint=int_times_ordered)
+    intfitter.run(np.concatenate([bestfwd, theta0_INT]), **steps_joint)
     flat_samples = intfitter.samples()
     bestfit = intfitter.bestfit()
 
     chi2_r = print_red_chi2(ydata, int_model(subtbins, bestfit), yerr, len(ydata)-len(bestfit))
 
     components = [
-        ('Forward shock', lambda t: fs_model(t, bestfwd), '--', 'dimgray'),
-        ('Internal flare', lambda t: lcmodel.internal(t, K, OFF, *bestfwd[1:], *bestfit), ':', 'crimson'),
+        ('Forward shock', lambda t: fs_model(t, bestfit[:3]), '--', 'dimgray'),
+        ('Internal flare', lambda t: lcmodel.internal(t, K, OFF, *bestfit[1:]), ':', 'crimson'),
     ]
-    tref, tb2 = bestfit[0], bestfit[2]
+    tref, tb2 = bestfit[3], bestfit[5]
 
     save_corner("intcorner.png", flat_samples, [LATEX_LABELS[n] for n in intfitter.names])
     save_lightcurve("intlightcurve.png", t_post, y_post, yerr_post, t_post < FULLSTOP,
                     int_model, bestfit, flat_samples, chi2_r,
                     title='Forward shock with internal flare', color='navy',
-                    cadence=CADENCE, to_jy=TOT_CTS_TO_JY,
+                    cadence=CADENCE, to_jy=TOT_CTS_TO_JY, master=MASTER,
                     components=components,
                     vlines=[(tref, r'$t_{\rm ref}$'), (tb2, r'$t_{b2}$')])

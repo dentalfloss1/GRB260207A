@@ -104,10 +104,26 @@ py::array_t<double> internal_batch(darray t, double k, double logF0, double logt
   });
 }
 
+py::array_t<double> internal_joint_batch(darray t, double k, darray thetas){
+  if (k < 0.0 || k > 2.0) {
+    throw std::invalid_argument("Medium profile index k must be between 0 and 2");
+  }
+  return tess_batch(t, thetas, 9, [&](const double *x){
+    if (!(x[3] < x[4] && x[4] < x[5])) {
+      throw std::invalid_argument("Require tref < tb1 < tb2");
+    }
+    return [f1 = fwd(x[0], x[1], k, x[2]),
+            f2 = flare(x[6], x[3], x[4], x[5], x[7], x[8])]
+           (double ts){ return f1(ts) + f2(ts); };
+  });
+}
+
 void register_internal(py::module_ &m){
   m.def("internal", &internal_model, "t"_a, "k"_a, "logF0"_a, "logtb"_a, "p"_a,
         "tref"_a, "tb1"_a, "tb2"_a, "logFb1"_a, "alpha1"_a, "alpha3"_a,
         "Compute model flux at times t");
   m.def("internal_batch", &internal_batch, "t"_a, "k"_a, "logF0"_a, "logtb"_a, "p"_a, "thetas"_a,
         "internal() for each row of thetas, threaded");
+  m.def("internal_joint_batch", &internal_joint_batch, "t"_a, "k"_a, "thetas"_a,
+        "joint 9-param internal() for each row of thetas, threaded");
 }
