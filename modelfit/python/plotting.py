@@ -1,5 +1,6 @@
 """Plots for the light curve fits, styled after ../injection_model.py."""
 import corner
+import emcee
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.transforms import blended_transform_factory
@@ -167,6 +168,41 @@ def save_lightcurve(path, t, y, yerr, mask_fit, model, theta_best, samples, chi2
 
             fig.suptitle('GRB 260207A', fontsize=14, y=0.995)
             fig.savefig(path, dpi=130, bbox_inches='tight')
+        finally:
+            plt.close(fig)
+
+
+def save_autocorr(path, chain, labels, *, title):
+    """Plot integrated autocorrelation time tau(N) vs. production step count N."""
+    nsteps, _, ndim = chain.shape
+    n_start = min(nsteps, max(200, min(1000, nsteps // 10)))
+    ns = np.unique(np.round(np.geomspace(n_start, nsteps, 20)).astype(int))
+    taus = np.empty((len(ns), ndim))
+    for k, n in enumerate(ns):
+        taus[k] = emcee.autocorr.integrated_time(chain[:n], tol=0)
+
+    with plt.rc_context({'text.usetex': True}):
+        fig, ax = plt.subplots(figsize=(7.2, 4.8))
+        try:
+            colors = plt.cm.tab10.colors
+            for d in range(ndim):
+                ax.loglog(ns, taus[:, d], lw=1.2, alpha=0.8,
+                          color=colors[d % 10], label=labels[d])
+            max_tau = np.max(taus, axis=1)
+            ax.loglog(ns, max_tau, color='black', lw=2.2, label=r'$\max\,\hat{\tau}$')
+            ax.loglog(ns, ns / 50.0, color='crimson', lw=1.5, ls='--',
+                      label=r'$N/50$ threshold')
+            final_max = max_tau[-1]
+            ax.set_title(
+                rf'{title} ($\max\,\hat{{\tau}}={final_max:.0f}$, '
+                rf'$N/\hat{{\tau}}={nsteps / final_max:.1f}\times$)',
+                fontsize=11,
+            )
+            ax.set_xlabel(r'Production steps $N$', fontsize=11)
+            ax.set_ylabel(r'Estimated $\hat{\tau}(N)$ (steps)', fontsize=11)
+            ax.grid(True, which='both', alpha=0.25, lw=0.5)
+            ax.legend(fontsize=8, loc='upper left', ncol=2, framealpha=0.85)
+            fig.savefig(path, dpi=150, bbox_inches='tight')
         finally:
             plt.close(fig)
 
