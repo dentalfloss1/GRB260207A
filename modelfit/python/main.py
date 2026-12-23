@@ -30,7 +30,7 @@ PRIOR_FS = {
 PRIOR_INJ = {
     'logF0rev': (np.log10(1), np.log10(1e5)),
     'logdeltatbrev': (np.log10(0.005),np.log10(0.06)),
-    'a1': (-4, 0),
+    'a1': (0, 4),
     'logtinj': (np.log10(0.015), np.log10(0.03)),
     'logdeltatinj': (np.log10(0.001), np.log10(0.02)),
     'eta': (0,3-K),
@@ -38,7 +38,7 @@ PRIOR_INJ = {
 
 PRIOR_INJ_TIED = {
     'logF0rev': (np.log10(1), np.log10(1e5)),
-    'a1': (-4, 0),
+    'a1': (0, 4),
     'logtinj': (np.log10(0.015), np.log10(0.03)),
     'logdt': (np.log10(0.001), np.log10(0.06)),
     'eta': (0, 3 - K),
@@ -82,9 +82,9 @@ LATEX_LABELS = {
 }
 
 theta0_FS = np.array([np.log10(1e2), np.log10(0.01), 2.2])
-theta0_INJ = np.array([np.log10(1e3), np.log10(0.02), -1.5,
+theta0_INJ = np.array([np.log10(1e3), np.log10(0.02), 1.5,
                        np.log10(0.02), np.log10(0.01), 0.5 * (3 - K)])
-theta0_INJ_TIED = np.array([np.log10(1e3), -1.5, np.log10(0.02),
+theta0_INJ_TIED = np.array([np.log10(1e3), 1.5, np.log10(0.02),
                             np.log10(0.015), 0.5 * (3 - K)])
 theta0_INJ_SHELL = np.array([np.log10(1e3), np.log10(0.022),
                              np.log10(0.018), 1.2])
@@ -362,14 +362,14 @@ if __name__=="__main__":
     if "inj_thick" in selected:
         injthickfitter = run_shell_fit(
             False, "injthick", "inj thick (7p)",
-            r'Refreshed FS + thick-shell RS ($\alpha_1=-1/2$, $\alpha_2=(73p+21)/96$)',
+            r'Refreshed FS + thick-shell RS ($\alpha_1=+1/2$, $\alpha_2=-(73p+21)/96$)',
             'Thick-shell refreshed shock (7p)',
         )
 
     if "inj_thin" in selected:
         injthinfitter = run_shell_fit(
             True, "injthin", "inj thin (7p)",
-            r'Refreshed FS + thin-shell RS ($\alpha_1=-(6p-3)/2$, $\alpha_2=(27p+7)/35$)',
+            r'Refreshed FS + thin-shell RS ($\alpha_1=+(6p-3)/2$, $\alpha_2=-(27p+7)/35$)',
             'Thin-shell refreshed shock (7p)',
         )
 

@@ -16,14 +16,15 @@ namespace {
   constexpr double S     = 0.02;
   constexpr double INV_S = 1.0 / S;
 
+  // Smoothly broken power law using F ~ t^{+alpha} (positive = rising, negative = decaying)
   struct SBPL {
     double lnF0, lntb, a1, c;
     SBPL(double logF0, double logtb, double k, double p) {
-      const double a2   = (12*p - 12 - 3*p*k + 5*k) / (4.0 * (4.0 - k));
+      const double a2   = -(12*p - 12 - 3*p*k + 5*k) / (4.0 * (4.0 - k));
 
       lnF0 = logF0 * LN10;
       lntb = logtb * LN10;
-      a1   = -(2.0 - k) / (4.0 - k);
+      a1   = (2.0 - k) / (4.0 - k);
       c    = (a2 - a1) * S;
 
     }
@@ -33,7 +34,7 @@ namespace {
       double u  = lx * INV_S;
       double sp = std::fmax(u, 0.0) + std::log1p(std::exp(-std::fabs(u)));  // ln(1+e^u)
 
-      return std::exp(lnF0 - a1 * lx - c * (sp - LN2));
+      return std::exp(lnF0 + a1 * lx + c * (sp - LN2));
     }
   };
 

@@ -25,19 +25,20 @@ namespace {
     return std::fmax(x, 0.0) + std::log1p(std::exp(-std::fabs(x)));
   }
 
+  // Forward shock SBPL using F ~ t^{+alpha} (positive = rising, negative = decaying)
   struct fwd {
     double lnF0, lntb, a1, c;
     fwd(double logF0, double logtb, double k, double p) {
-      const double a2   = (12*p - 12 - 3*p*k + 5*k) / (4.0 * (4.0 - k));
+      const double a2   = -(12*p - 12 - 3*p*k + 5*k) / (4.0 * (4.0 - k));
       lnF0 = logF0 * LN10;
       lntb = logtb * LN10;
-      a1   = -(2.0 - k) / (4.0 - k);
+      a1   = (2.0 - k) / (4.0 - k);
       c    = (a2 - a1) * S;
     }
     double operator()(double t) const {
       if (t <= 0.0) return 0.0;
       double lx = std::log(t) - lntb;
-      return std::exp(lnF0 - a1 * lx - c * (softplus(lx * INV_S) - LN2));
+      return std::exp(lnF0 + a1 * lx + c * (softplus(lx * INV_S) - LN2));
     }
   };
 

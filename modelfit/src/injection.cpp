@@ -16,14 +16,15 @@ namespace {
   constexpr double S     = 0.02;
   constexpr double INV_S = 1.0 / S;
 
+  // All power-law slopes use F ~ t^{+alpha} (positive = rising, negative = decaying).
   struct fwd {
     double lnF0, lntb, a1, c;
     fwd(double logF0, double logtb, double k, double p) {
-      const double a2   = (12*p - 12 - 3*p*k + 5*k) / (4.0 * (4.0 - k));
+      const double a2   = -(12*p - 12 - 3*p*k + 5*k) / (4.0 * (4.0 - k));
 
       lnF0 = logF0 * LN10;
       lntb = logtb * LN10;
-      a1   = -(2.0 - k) / (4.0 - k);
+      a1   = (2.0 - k) / (4.0 - k);
       c    = (a2 - a1) * S;
 
     }
@@ -33,7 +34,7 @@ namespace {
       double u  = lx * INV_S;
       double sp = std::fmax(u, 0.0) + std::log1p(std::exp(-std::fabs(u)));  // ln(1+e^u)
 
-      return std::exp(lnF0 - a1 * lx - c * (sp - LN2));
+      return std::exp(lnF0 + a1 * lx + c * (sp - LN2));
     }
   };
   struct rev {
@@ -45,10 +46,10 @@ namespace {
           throw std::invalid_argument("Thin-shell reverse shock decay is only implemented for ISM (k = 0)");
         }
         // Thin-shell ISM (k=0, g=2, nu_m < nu < nu_c; Kobayashi 2000; Kobayashi & Sari 2000)
-        a2 = (27.0*p + 7.0) / 35.0;
+        a2 = -(27.0*p + 7.0) / 35.0;
       } else {
-        // Thick-shell post-crossing decay (ISM k=0: (73p + 21)/96)
-        a2 = (73*p + 21 - 14*k*p - 6*k) / (24*(4 - k));
+        // Thick-shell post-crossing decay (ISM k=0: -(73p + 21)/96)
+        a2 = -(73*p + 21 - 14*k*p - 6*k) / (24*(4 - k));
       }
       lnF0 = logF0 * LN10;
       lntb = logtb * LN10;
@@ -62,7 +63,7 @@ namespace {
       double u  = lx * INV_S;
       double sp = std::fmax(u, 0.0) + std::log1p(std::exp(-std::fabs(u)));  // ln(1+e^u)
 
-      return std::exp(lnF0 - a1 * lx - c * (sp - LN2));
+      return std::exp(lnF0 + a1 * lx + c * (sp - LN2));
     }
   };
   struct inj {
@@ -132,9 +133,9 @@ namespace {
   }
 
   // Tied-timescale (Delta t_{b,rev} = Delta t_inj) physical ISM (k=0, nu_m < nu < nu_c)
-  // thick-shell (a1 = -1/2, a2 = (73p+21)/96) and thin-shell (a1 = -(6p-3)/2, a2 = (27p+7)/35) models.
+  // thick-shell (a1 = +1/2, a2 = -(73p+21)/96) and thin-shell (a1 = +(6p-3)/2, a2 = -(27p+7)/35) models.
   double shell_rise_a1(double p, bool thin) {
-    return thin ? -(6.0*p - 3.0) / 2.0 : -0.5;
+    return thin ? (6.0*p - 3.0) / 2.0 : 0.5;
   }
 
   py::array_t<double> injection_shell(darray t, double k, double logF0, double logtb, double p,
